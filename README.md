@@ -23,9 +23,13 @@ An ultra-lightweight, native Win32 Rust rewrite of **Wireless Device Battery Mon
 ## Build & Run
 
 ```powershell
-cargo build --release
-.\target\release\wireless-battery.exe
+cargo build --release --target-dir target\exit-fix-build
+.\target\exit-fix-build\release\wireless-battery.exe
 ```
+
+### Windows installer
+
+Build the release executable with the command above, then compile `installer.iss` with Inno Setup. The per-user installer adds a Start Menu shortcut and an entry in **Settings > Apps > Installed apps**. Uninstalling removes the app and its startup entry while keeping the user's configuration.
 
 ### Command-line options
 

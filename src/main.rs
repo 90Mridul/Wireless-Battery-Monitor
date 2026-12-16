@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -46,7 +46,7 @@ use tray::{
 use types::{DeviceKind, DeviceStatus, WidgetItem};
 use win32_raii::{to_wide, OwnedHandle, OwnedIcon};
 
-const MUTEX_NAME: &str = "Local\\WirelessBatteryRust_SingleInstance";
+const MUTEX_NAME: &str = "Local\\90Mridul_WirelessBattery_2_0_SingleInstance";
 const HOST_CLASS: &str = "WirelessBatteryHostRust";
 
 const WM_POLL_DONE: u32 = WM_APP + 1;
@@ -473,7 +473,9 @@ fn show_context_menu(hwnd: HWND) {
     let mut st = app.lock().unwrap();
     let cmd = cmd as u32;
     if cmd == ID_EXIT {
+        drop(st);
         unsafe { DestroyWindow(hwnd) };
+        return;
     } else if cmd == ID_REFRESH {
         unsafe { SetEvent(st.refresh_evt) };
     } else if cmd == ID_MODE_WIDGET {
@@ -600,11 +602,13 @@ unsafe extern "system" fn host_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_ENDSESSION => {
             if wp != 0 {
+                log_line("Windows is ending the session; closing host window");
                 DestroyWindow(h);
             }
             0
         }
         WM_DESTROY => {
+            log_line("Host window destroyed; shutting down");
             widget::destroy();
             if let Some(app) = APP.get() {
                 let mut st = app.lock().unwrap();
@@ -681,15 +685,31 @@ fn main() {
         return;
     }
 
+    log_line("Starting Wireless Battery host");
     let w_mutex = to_wide(MUTEX_NAME);
+    unsafe { SetLastError(0) };
     let _mutex = OwnedHandle(unsafe { CreateMutexW(null_mut(), 1, w_mutex.as_ptr()) });
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        let cls = to_wide(HOST_CLASS);
-        let h = unsafe { FindWindowW(cls.as_ptr(), null_mut()) };
-        if !h.is_null() {
-            unsafe { PostMessageW(h, WM_SECOND_INSTANCE, 0, 0) };
-        }
+    let mutex_error = unsafe { GetLastError() };
+    if _mutex.0.is_null() {
+        log_line(&format!(
+            "Could not create the single-instance mutex (Windows error {mutex_error})"
+        ));
         return;
+    }
+    if mutex_error == ERROR_ALREADY_EXISTS {
+        let cls = to_wide(HOST_CLASS);
+        for _ in 0..50 {
+            let h = unsafe { FindWindowW(cls.as_ptr(), null_mut()) };
+            if !h.is_null() {
+                log_line("Found the existing host window; forwarding activation");
+                unsafe { PostMessageW(h, WM_SECOND_INSTANCE, 0, 0) };
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        log_line(&format!(
+            "Single-instance mutex exists but no host window appeared (Windows error {mutex_error}); starting recovery instance"
+        ));
     }
 
     let inst = unsafe { GetModuleHandleW(null_mut()) };
@@ -734,6 +754,7 @@ fn main() {
         ));
         return;
     }
+    log_line("Host window created; entering message loop");
 
     let refresh_evt = OwnedHandle(unsafe { CreateEventW(null_mut(), 0, 1, null_mut()) });
     let tb_msg = unsafe { RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr()) };
@@ -797,7 +818,15 @@ fn main() {
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     unsafe {
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        loop {
+            let result = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if result <= 0 {
+                log_line(&format!(
+                    "Message loop ended (GetMessageW returned {result}, Windows error {})",
+                    GetLastError()
+                ));
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
