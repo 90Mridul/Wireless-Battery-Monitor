@@ -728,6 +728,10 @@ fn main() {
         )
     };
     if hwnd.is_null() {
+        log_line(&format!(
+            "Host window creation failed (Windows error {})",
+            unsafe { GetLastError() }
+        ));
         return;
     }
 

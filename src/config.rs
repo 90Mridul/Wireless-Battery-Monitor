@@ -9,8 +9,8 @@ use windows_sys::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
+    RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
 };
 
 use crate::win32_raii::to_wide;
@@ -224,7 +224,11 @@ pub fn set_startup_enabled(enable: bool) {
     let val = to_wide(RUN_VALUE);
     let mut hkey: HKEY = std::ptr::null_mut();
     unsafe {
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey) != 0 {
+        let open_result = RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut hkey);
+        if open_result != 0 {
+            log_line(&format!(
+                "Could not open or create Windows startup registry key (error {open_result})"
+            ));
             return;
         }
         if enable {
@@ -232,7 +236,7 @@ pub fn set_startup_enabled(enable: bool) {
                 let cmd = format!("\"{}\"", exe.to_string_lossy());
                 let wcmd = to_wide(&cmd);
                 let byte_len = (wcmd.len() * 2) as u32;
-                RegSetValueExW(
+                let result = RegSetValueExW(
                     hkey,
                     val.as_ptr(),
                     0,
@@ -240,9 +244,21 @@ pub fn set_startup_enabled(enable: bool) {
                     wcmd.as_ptr() as *const u8,
                     byte_len,
                 );
+                if result != 0 {
+                    log_line(&format!(
+                        "Could not enable Windows startup (error {result})"
+                    ));
+                }
+            } else {
+                log_line("Could not enable Windows startup: executable path is unavailable");
             }
         } else {
-            RegDeleteValueW(hkey, val.as_ptr());
+            let result = RegDeleteValueW(hkey, val.as_ptr());
+            if result != 0 {
+                log_line(&format!(
+                    "Could not disable Windows startup (error {result})"
+                ));
+            }
         }
         RegCloseKey(hkey);
     }
