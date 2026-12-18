@@ -1,18 +1,15 @@
 use crate::win32_raii::to_wide;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetSysColorBrush, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    COLOR_WINDOW, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL,
-    PS_SOLID, TRANSPARENT,
+    GetSysColorBrush, SetBkMode, SetTextColor, COLOR_WINDOW, TRANSPARENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics, IsIconic,
-    IsWindow, PostMessageW, RegisterClassExW, SetForegroundWindow, ShowWindow, SM_CXSCREEN,
-    SM_CYSCREEN, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem, GetSystemMetrics, IsIconic,
+    IsWindow, PostMessageW, RegisterClassExW, SetForegroundWindow, SetWindowTextW, ShowWindow,
+    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORSTATIC, WM_NCDESTROY, WNDCLASSEXW, WS_CHILD, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 
 pub const ACTION_REFRESH: u32 = 1;
@@ -23,462 +20,28 @@ pub const ACTION_EXIT: u32 = 5;
 pub const ACTION_HISTORY_BASE: u32 = 1000;
 pub const ACTION_HIDE_BASE: u32 = 2000;
 
-const CLASS: &str = "WirelessBatteryMainWindow";
-const MAX_ROWS: usize = 10;
-const HEADER_HEIGHT: i32 = 88;
-const ROW_TOP: i32 = 102;
-const ROW_HEIGHT: i32 = 66;
-const ROW_GAP: i32 = 10;
-const FOOTER_HEIGHT: i32 = 48;
-
-#[derive(Clone)]
-pub struct DeviceRow {
-    pub name: String,
-    pub level: String,
-    pub percent: i32,
-    pub charging: bool,
-    pub low: bool,
-    pub visible: bool,
-}
-
-#[derive(Clone)]
-struct PanelData {
-    rows: Vec<DeviceRow>,
-    startup: bool,
-    visible_rows: usize,
-    scroll: usize,
-}
-
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 static PANEL: AtomicIsize = AtomicIsize::new(0);
-static DATA: Mutex<Option<PanelData>> = Mutex::new(None);
-
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
-unsafe fn rounded(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: RECT, fill: u32, edge: u32) {
-    let brush = CreateSolidBrush(fill);
-    let pen = CreatePen(PS_SOLID, 1, edge);
-    let old_brush = SelectObject(dc, brush as _);
-    let old_pen = SelectObject(dc, pen as _);
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, 12, 12);
-    SelectObject(dc, old_brush);
-    SelectObject(dc, old_pen);
-    DeleteObject(brush as _);
-    DeleteObject(pen as _);
-}
-
-unsafe fn text(
-    dc: windows_sys::Win32::Graphics::Gdi::HDC,
-    font: windows_sys::Win32::Graphics::Gdi::HFONT,
-    color: u32,
-    r: RECT,
-    value: &str,
-) {
-    let wide = to_wide(value);
-    let old_font = SelectObject(dc, font as _);
-    SetTextColor(dc, color);
-    let mut rect = r;
-    DrawTextW(
-        dc,
-        wide.as_ptr(),
-        wide.len().saturating_sub(1) as i32,
-        &mut rect,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
-    SelectObject(dc, old_font);
-}
-
-fn button_rects(width: i32, footer_y: i32) -> [(u32, RECT); 5] {
-    let gap = 8;
-    let button_width = ((width - 40 - gap * 4) / 5).max(52);
-    let labels = [
-        ACTION_REFRESH,
-        ACTION_WIDGET,
-        ACTION_TRAY,
-        ACTION_STARTUP,
-        ACTION_EXIT,
-    ];
-    std::array::from_fn(|i| {
-        let left = 20 + i as i32 * (button_width + gap);
-        (
-            labels[i],
-            RECT {
-                left,
-                top: footer_y,
-                right: left + button_width,
-                bottom: footer_y + 32,
-            },
-        )
-    })
-}
-
-fn row_rect(width: i32, index: usize) -> RECT {
-    let top = ROW_TOP + index as i32 * (ROW_HEIGHT + ROW_GAP);
-    RECT {
-        left: 20,
-        top,
-        right: width - 20,
-        bottom: top + ROW_HEIGHT,
-    }
-}
-
-fn contains(r: RECT, x: i32, y: i32) -> bool {
-    x >= r.left && x < r.right && y >= r.top && y < r.bottom
-}
-
-fn click_action(x: i32, y: i32, width: i32, height: i32, data: &PanelData) -> Option<u32> {
-    for visible_idx in 0..data
-        .visible_rows
-        .min(data.rows.len().saturating_sub(data.scroll))
-    {
-        let idx = data.scroll + visible_idx;
-        let row = row_rect(width, visible_idx);
-        let hide = RECT {
-            left: row.right - 82,
-            top: row.top + 18,
-            right: row.right - 12,
-            bottom: row.top + 50,
-        };
-        let history = RECT {
-            left: row.right - 164,
-            top: row.top + 18,
-            right: row.right - 92,
-            bottom: row.top + 50,
-        };
-        if contains(history, x, y) {
-            return Some(ACTION_HISTORY_BASE + idx as u32);
-        }
-        if contains(hide, x, y) {
-            return Some(ACTION_HIDE_BASE + idx as u32);
-        }
-    }
-    button_rects(width, height - FOOTER_HEIGHT)
-        .into_iter()
-        .find_map(|(id, rect)| contains(rect, x, y).then_some(id))
-}
-
-unsafe fn paint(h: HWND) {
-    let mut ps = std::mem::zeroed();
-    let dc = BeginPaint(h, &mut ps);
-    let mut client: RECT = std::mem::zeroed();
-    GetClientRect(h, &mut client);
-    let bg = CreateSolidBrush(rgb(244, 247, 251));
-    FillRect(dc, &client, bg);
-    DeleteObject(bg as _);
-    SetBkMode(dc, TRANSPARENT as i32);
-
-    let data = DATA.lock().ok().and_then(|d| d.clone());
-    let Some(data) = data else {
-        EndPaint(h, &ps);
-        return;
-    };
-    let width = client.right;
-    let header = RECT {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: HEADER_HEIGHT,
-    };
-    let header_brush = CreateSolidBrush(rgb(22, 36, 58));
-    FillRect(dc, &header, header_brush);
-    DeleteObject(header_brush as _);
-
-    let face = to_wide("Segoe UI");
-    let title_font = CreateFontW(
-        23,
-        0,
-        0,
-        0,
-        FW_BOLD as i32,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        face.as_ptr(),
-    );
-    let body_font = CreateFontW(
-        16,
-        0,
-        0,
-        0,
-        FW_BOLD as i32,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        face.as_ptr(),
-    );
-    let normal_font = CreateFontW(
-        14,
-        0,
-        0,
-        0,
-        FW_NORMAL as i32,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        face.as_ptr(),
-    );
-    let small_font = CreateFontW(
-        12,
-        0,
-        0,
-        0,
-        FW_NORMAL as i32,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        face.as_ptr(),
-    );
-
-    text(
-        dc,
-        title_font,
-        rgb(255, 255, 255),
-        RECT {
-            left: 24,
-            top: 14,
-            right: width - 24,
-            bottom: 46,
-        },
-        "Wireless Battery Monitor",
-    );
-    let shown = data.rows.iter().filter(|r| r.visible).count();
-    let summary = if data.rows.len() > data.visible_rows {
-        format!(
-            "{} devices  |  {shown} shown  |  Scroll to browse",
-            data.rows.len()
-        )
-    } else {
-        format!(
-            "{} devices  |  {shown} shown  |  Battery levels and history",
-            data.rows.len()
-        )
-    };
-    text(
-        dc,
-        normal_font,
-        rgb(197, 211, 229),
-        RECT {
-            left: 26,
-            top: 49,
-            right: width - 24,
-            bottom: 76,
-        },
-        &summary,
-    );
-
-    for (idx, row) in data
-        .rows
-        .iter()
-        .skip(data.scroll)
-        .take(data.visible_rows)
-        .enumerate()
-    {
-        let card = row_rect(width, idx);
-        rounded(dc, card, rgb(255, 255, 255), rgb(226, 232, 240));
-        let action_left = card.right - 174;
-        let name_right = action_left - 12;
-        let name_color = if row.visible {
-            rgb(31, 45, 61)
-        } else {
-            rgb(130, 142, 156)
-        };
-        text(
-            dc,
-            body_font,
-            name_color,
-            RECT {
-                left: card.left + 14,
-                top: card.top + 7,
-                right: name_right,
-                bottom: card.top + 30,
-            },
-            &row.name,
-        );
-        let level = if row.charging {
-            format!("{}  |  Charging", row.level)
-        } else {
-            row.level.clone()
-        };
-        let level_color = if row.low {
-            rgb(194, 55, 55)
-        } else {
-            rgb(103, 119, 139)
-        };
-        text(
-            dc,
-            small_font,
-            level_color,
-            RECT {
-                left: card.left + 14,
-                top: card.top + 34,
-                right: name_right,
-                bottom: card.top + 55,
-            },
-            &level,
-        );
-
-        let track = RECT {
-            left: card.left + 14,
-            top: card.bottom - 9,
-            right: action_left - 12,
-            bottom: card.bottom - 4,
-        };
-        rounded(dc, track, rgb(231, 237, 244), rgb(231, 237, 244));
-        if (0..=100).contains(&row.percent) {
-            let fill_width = (track.right - track.left) * row.percent / 100;
-            if fill_width > 0 {
-                let color = if row.low {
-                    rgb(218, 72, 72)
-                } else if row.charging {
-                    rgb(28, 157, 125)
-                } else {
-                    rgb(52, 127, 219)
-                };
-                let fill = RECT {
-                    right: track.left + fill_width,
-                    ..track
-                };
-                rounded(dc, fill, color, color);
-            }
-        }
-
-        let history = RECT {
-            left: card.right - 164,
-            top: card.top + 18,
-            right: card.right - 92,
-            bottom: card.top + 50,
-        };
-        rounded(dc, history, rgb(232, 241, 252), rgb(216, 230, 247));
-        text(dc, normal_font, rgb(39, 105, 183), history, "History");
-        let hide = RECT {
-            left: card.right - 82,
-            top: card.top + 18,
-            right: card.right - 12,
-            bottom: card.top + 50,
-        };
-        rounded(dc, hide, rgb(246, 248, 251), rgb(226, 232, 240));
-        text(
-            dc,
-            normal_font,
-            rgb(82, 96, 114),
-            hide,
-            if row.visible { "Hide" } else { "Show" },
-        );
-    }
-
-    if data.rows.is_empty() {
-        let empty = RECT {
-            left: 20,
-            top: ROW_TOP,
-            right: width - 20,
-            bottom: ROW_TOP + 66,
-        };
-        rounded(dc, empty, rgb(255, 255, 255), rgb(226, 232, 240));
-        text(
-            dc,
-            normal_font,
-            rgb(103, 119, 139),
-            RECT {
-                left: 38,
-                top: empty.top + 10,
-                right: empty.right - 18,
-                bottom: empty.bottom - 10,
-            },
-            "No devices found. Select Refresh to scan again.",
-        );
-    }
-
-    let footer_y = client.bottom - FOOTER_HEIGHT;
-    let button_labels = [
-        "Refresh",
-        "Widget",
-        "Tray",
-        if data.startup { "Auto On" } else { "Auto Off" },
-        "Exit",
-    ];
-    for (idx, (_, rect)) in button_rects(width, footer_y).into_iter().enumerate() {
-        let primary = idx == 0;
-        let fill = if primary {
-            rgb(39, 111, 194)
-        } else {
-            rgb(255, 255, 255)
-        };
-        let edge = if primary { fill } else { rgb(220, 227, 235) };
-        let fg = if primary {
-            rgb(255, 255, 255)
-        } else {
-            rgb(65, 80, 99)
-        };
-        rounded(dc, rect, fill, edge);
-        text(dc, normal_font, fg, rect, button_labels[idx]);
-    }
-
-    DeleteObject(title_font as _);
-    DeleteObject(body_font as _);
-    DeleteObject(normal_font as _);
-    DeleteObject(small_font as _);
-    EndPaint(h, &ps);
-}
+const ROW_LABEL_BASE: u32 = 3100;
+const EMPTY_LABEL: u32 = 3000;
+const MORE_LABEL: u32 = 3001;
+static VISIBLE_ROWS: AtomicUsize = AtomicUsize::new(10);
+static LABEL_CHARS: AtomicUsize = AtomicUsize::new(30);
 
 unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_PAINT => {
-            paint(h);
-            0
-        }
-        WM_ERASEBKGND => 1,
-        WM_LBUTTONUP => {
-            let x = (lp as u16 as i16) as i32;
-            let y = ((lp >> 16) as u16 as i16) as i32;
-            let mut client: RECT = std::mem::zeroed();
-            GetClientRect(h, &mut client);
-            let action = DATA.lock().ok().and_then(|d| {
-                d.as_ref()
-                    .and_then(|d| click_action(x, y, client.right, client.bottom, d))
-            });
-            if let Some(action) = action {
-                let owner = OWNER.load(Ordering::Relaxed) as HWND;
-                if !owner.is_null() {
-                    PostMessageW(owner, crate::panel_message(), action as WPARAM, 0);
-                }
+        WM_COMMAND => {
+            let id = (wp & 0xffff) as u32;
+            let owner = OWNER.load(Ordering::Relaxed) as HWND;
+            if !owner.is_null() {
+                PostMessageW(owner, crate::panel_message(), id as WPARAM, 0);
             }
             0
         }
-        WM_MOUSEWHEEL => {
-            if let Ok(mut data) = DATA.lock() {
-                if let Some(data) = data.as_mut() {
-                    let max_scroll = data.rows.len().saturating_sub(data.visible_rows);
-                    if ((wp >> 16) as i16) > 0 {
-                        data.scroll = data.scroll.saturating_sub(1);
-                    } else {
-                        data.scroll = (data.scroll + 1).min(max_scroll);
-                    }
-                }
-            }
-            InvalidateRect(h, std::ptr::null(), 0);
-            0
+        WM_CTLCOLORSTATIC => {
+            SetBkMode(wp as _, TRANSPARENT as i32);
+            SetTextColor(wp as _, 0x00201A16);
+            GetSysColorBrush(COLOR_WINDOW) as LRESULT
         }
         WM_CLOSE => {
             DestroyWindow(h);
@@ -486,43 +49,120 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_NCDESTROY => {
             PANEL.store(0, Ordering::Relaxed);
-            if let Ok(mut data) = DATA.lock() {
-                *data = None;
-            }
             DefWindowProcW(h, msg, wp, lp)
         }
         _ => DefWindowProcW(h, msg, wp, lp),
     }
 }
 
-fn visible_limit(rows: usize, screen_h: i32) -> usize {
-    rows.min(MAX_ROWS)
-        .min(((screen_h - 230) / (ROW_HEIGHT + ROW_GAP)).max(1) as usize)
+fn child(
+    parent: HWND,
+    inst: HINSTANCE,
+    class: &str,
+    text: &str,
+    id: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) {
+    let c = to_wide(class);
+    let t = to_wide(text);
+    unsafe {
+        CreateWindowExW(
+            0,
+            c.as_ptr(),
+            t.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            id as isize as _,
+            inst,
+            std::ptr::null(),
+        );
+    }
 }
 
-pub fn update(rows: &[DeviceRow], startup: bool) {
+pub fn update(rows: &[(String, String, bool)], startup: bool) {
     let window = PANEL.load(Ordering::Relaxed) as HWND;
-    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let visible_rows = visible_limit(rows.len(), screen_h);
-    if let Ok(mut data) = DATA.lock() {
-        if let Some(current) = data.as_mut() {
-            current.rows = rows.to_vec();
-            current.startup = startup;
-            current.visible_rows = visible_rows;
-            current.scroll = current.scroll.min(rows.len().saturating_sub(visible_rows));
+    if window.is_null() || unsafe { IsWindow(window) } == 0 {
+        return;
+    }
+    let visible_rows = VISIBLE_ROWS.load(Ordering::Relaxed).min(10);
+    for idx in 0..10usize {
+        let name_id = ROW_LABEL_BASE + idx as u32;
+        let history_id = ACTION_HISTORY_BASE + idx as u32;
+        let hide_id = ACTION_HIDE_BASE + idx as u32;
+        let name_hwnd = unsafe { GetDlgItem(window, name_id as i32) };
+        let history_hwnd = unsafe { GetDlgItem(window, history_id as i32) };
+        let hide_hwnd = unsafe { GetDlgItem(window, hide_id as i32) };
+        if idx < visible_rows {
+            if let Some((name, level, visible)) = rows.get(idx) {
+                let max_name_chars = LABEL_CHARS
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(10)
+                    .max(8);
+                let short_name: String = name.chars().take(max_name_chars).collect();
+                let label = to_wide(&format!("{short_name}    {level}"));
+                let hide = to_wide(if *visible { "Hide" } else { "Show" });
+                unsafe {
+                    SetWindowTextW(name_hwnd, label.as_ptr());
+                    SetWindowTextW(hide_hwnd, hide.as_ptr());
+                    ShowWindow(name_hwnd, SW_SHOW);
+                    ShowWindow(history_hwnd, SW_SHOW);
+                    ShowWindow(hide_hwnd, SW_SHOW);
+                }
+            } else {
+                unsafe {
+                    ShowWindow(name_hwnd, SW_HIDE);
+                    ShowWindow(history_hwnd, SW_HIDE);
+                    ShowWindow(hide_hwnd, SW_HIDE);
+                }
+            }
+        } else {
+            unsafe {
+                ShowWindow(name_hwnd, SW_HIDE);
+                ShowWindow(history_hwnd, SW_HIDE);
+                ShowWindow(hide_hwnd, SW_HIDE);
+            }
         }
     }
-    if !window.is_null() && unsafe { IsWindow(window) } != 0 {
+    let empty = unsafe { GetDlgItem(window, EMPTY_LABEL as i32) };
+    let more = unsafe { GetDlgItem(window, MORE_LABEL as i32) };
+    if rows.is_empty() {
         unsafe {
-            InvalidateRect(window, std::ptr::null(), 0);
+            ShowWindow(empty, SW_SHOW);
+            ShowWindow(more, SW_HIDE);
         }
+    } else {
+        unsafe {
+            ShowWindow(empty, SW_HIDE);
+        }
+        if rows.len() > visible_rows {
+            let text = to_wide(&format!("And {} more devices", rows.len() - visible_rows));
+            unsafe {
+                SetWindowTextW(more, text.as_ptr());
+                ShowWindow(more, SW_SHOW);
+            }
+        } else {
+            unsafe {
+                ShowWindow(more, SW_HIDE);
+            }
+        }
+    }
+    let startup_text = to_wide(if startup { "Auto: On" } else { "Auto: Off" });
+    let startup_button = unsafe { GetDlgItem(window, ACTION_STARTUP as i32) };
+    unsafe {
+        SetWindowTextW(startup_button, startup_text.as_ptr());
     }
 }
 
-pub fn show(host: HWND, inst: HINSTANCE, rows: &[DeviceRow], startup: bool) {
+pub fn show(host: HWND, inst: HINSTANCE, rows: &[(String, String, bool)], startup: bool) {
     let old = PANEL.load(Ordering::Relaxed) as HWND;
     if !old.is_null() && unsafe { IsWindow(old) } != 0 {
-        update(rows, startup);
         unsafe {
             if IsIconic(old) != 0 {
                 ShowWindow(old, SW_RESTORE);
@@ -531,7 +171,7 @@ pub fn show(host: HWND, inst: HINSTANCE, rows: &[DeviceRow], startup: bool) {
         }
         return;
     }
-    let class = to_wide(CLASS);
+    let class = to_wide("WirelessBatteryMainWindow");
     let title = to_wide("Wireless Battery Monitor");
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -552,12 +192,17 @@ pub fn show(host: HWND, inst: HINSTANCE, rows: &[DeviceRow], startup: bool) {
     }
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let width = screen_w.saturating_sub(32).clamp(420, 720);
-    let visible_rows = visible_limit(rows.len(), screen_h);
+    let width = screen_w.saturating_sub(32).clamp(360, 660);
+    let visible_rows = rows
+        .len()
+        .min(10)
+        .min(((screen_h - 220) / 42).max(1) as usize);
     let count = visible_rows.max(1) as i32;
-    let height = (190 + count * (ROW_HEIGHT + ROW_GAP)).min((screen_h - 32).max(250));
+    let height = (205 + count * 42).min((screen_h - 32).max(220));
+    VISIBLE_ROWS.store(visible_rows.max(1), Ordering::Relaxed);
     let x = ((screen_w - width) / 2).max(0);
     let y = ((screen_h - height) / 2).max(0);
+    OWNER.store(host as isize, Ordering::Relaxed);
     let window = unsafe {
         CreateWindowExW(
             WS_EX_APPWINDOW,
@@ -577,16 +222,119 @@ pub fn show(host: HWND, inst: HINSTANCE, rows: &[DeviceRow], startup: bool) {
     if window.is_null() {
         return;
     }
-    OWNER.store(host as isize, Ordering::Relaxed);
     PANEL.store(window as isize, Ordering::Relaxed);
-    if let Ok(mut data) = DATA.lock() {
-        *data = Some(PanelData {
-            rows: rows.to_vec(),
-            startup,
-            visible_rows,
-            scroll: 0,
-        });
+    child(
+        window,
+        inst,
+        "STATIC",
+        "Connected devices",
+        0,
+        20,
+        18,
+        400,
+        28,
+    );
+    child(
+        window,
+        inst,
+        "STATIC",
+        "Battery levels update automatically",
+        0,
+        20,
+        46,
+        400,
+        24,
+    );
+    child(
+        window,
+        inst,
+        "STATIC",
+        "No devices detected. Select Refresh to scan again.",
+        EMPTY_LABEL,
+        20,
+        82,
+        600,
+        36,
+    );
+    child(
+        window,
+        inst,
+        "STATIC",
+        "",
+        MORE_LABEL,
+        20,
+        82 + count * 42,
+        600,
+        24,
+    );
+    let history_x = width - 190;
+    let hide_x = width - 100;
+    LABEL_CHARS.store(((history_x - 30) / 8).max(8) as usize, Ordering::Relaxed);
+    for idx in 0..10usize {
+        let row_y = 82 + idx as i32 * 42;
+        child(
+            window,
+            inst,
+            "STATIC",
+            "",
+            ROW_LABEL_BASE + idx as u32,
+            20,
+            row_y,
+            history_x - 30,
+            32,
+        );
+        child(
+            window,
+            inst,
+            "BUTTON",
+            "History",
+            ACTION_HISTORY_BASE + idx as u32,
+            history_x,
+            row_y,
+            82,
+            30,
+        );
+        child(
+            window,
+            inst,
+            "BUTTON",
+            "Hide",
+            ACTION_HIDE_BASE + idx as u32,
+            hide_x,
+            row_y,
+            82,
+            30,
+        );
     }
+    let footer = height - 68;
+    let button_width = (width - 56) / 5;
+    for (index, (text, action)) in [
+        ("Refresh", ACTION_REFRESH),
+        ("Widget", ACTION_WIDGET),
+        ("Tray", ACTION_TRAY),
+        (
+            if startup { "Auto: On" } else { "Auto: Off" },
+            ACTION_STARTUP,
+        ),
+        ("Exit", ACTION_EXIT),
+    ]
+    .iter()
+    .enumerate()
+    {
+        child(
+            window,
+            inst,
+            "BUTTON",
+            text,
+            *action,
+            20 + index as i32 * (button_width + 4),
+            footer,
+            button_width,
+            30,
+        );
+    }
+    PANEL.store(window as isize, Ordering::Relaxed);
+    update(rows, startup);
     unsafe {
         ShowWindow(window, SW_SHOW);
         SetForegroundWindow(window);
