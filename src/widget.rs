@@ -887,7 +887,7 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             STATE.with(|s| {
                 let st = s.borrow();
                 if !st.notify.is_null() {
-                    PostMessageW(st.notify, st.click_msg, 0, 0);
+                    PostMessageW(st.notify, st.click_msg, msg as WPARAM, 0);
                 }
             });
             0

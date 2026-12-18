@@ -2,8 +2,10 @@
 
 mod config;
 mod drivers;
-mod history;
 mod hid;
+mod history;
+mod history_view;
+mod panel;
 mod tray;
 mod types;
 mod widget;
@@ -54,6 +56,7 @@ const WM_POLL_DONE: u32 = WM_APP + 1;
 const WM_TRAY_BASE: u32 = WM_APP + 2;
 const WM_WIDGET_CLICK: u32 = WM_APP + 3;
 const WM_SECOND_INSTANCE: u32 = WM_APP + 4;
+const WM_PANEL_ACTION: u32 = WM_APP + 5;
 
 const TIMER_DEBOUNCE: usize = 1;
 const TIMER_WIDGET: usize = 2;
@@ -85,7 +88,6 @@ struct AppState {
     devices: Vec<CachedDevice>,
     tray_ids: HashMap<String, u32>,
     tray_icons: HashMap<u32, OwnedIcon>,
-    next_tray_id: u32,
     fallback_tray_active: bool,
     light_theme: bool,
     taskbar_created_msg: u32,
@@ -93,6 +95,7 @@ struct AppState {
     latest_poll: Arc<Mutex<Vec<DeviceStatus>>>,
     menu_keys: Vec<String>,
     history_keys: Vec<(String, String)>,
+    panel_keys: Vec<(String, String)>,
 }
 unsafe impl Send for AppState {}
 
@@ -156,83 +159,57 @@ fn sync_ui(st: &mut AppState) {
         widget::destroy();
     }
 
-    if use_tray {
-        // One tray icon per visible device, or a single fallback icon if none
-        let mut active_ids = Vec::new();
-        for d in &st.devices {
-            if st.cfg.hidden_keys.contains(&d.status.key) || !d.status.connected {
-                continue;
-            }
-            let exists = st.tray_ids.contains_key(&d.status.key);
-            let id = *st.tray_ids.entry(d.status.key.clone()).or_insert_with(|| {
-                let id = st.next_tray_id;
-                st.next_tray_id += 1;
-                id
-            });
-            active_ids.push(id);
-            let low = d.status.percent >= 0
-                && d.status.percent <= st.cfg.low_battery_pct
-                && !d.status.charging;
-            let icon = make_percent_icon(d.status.percent, low, d.status.charging, st.light_theme);
-            let hicon = if !icon.0.is_null() {
-                icon.0
-            } else {
-                load_app_icon(st.inst)
-            };
-            let dev_tip = format!(
-                "{}: {}{}",
-                d.status.name,
-                if !d.status.level_text.is_empty() {
-                    d.status.level_text.clone()
-                } else if d.status.percent >= 0 {
-                    format!("{}%", d.status.percent)
-                } else {
-                    "?".to_string()
-                },
-                if d.status.charging { " (Charging)" } else { "" }
-            );
-            add_or_update_tray_icon(st.hwnd, id, WM_TRAY_BASE, hicon, &dev_tip, exists);
-            st.tray_icons.insert(id, icon);
-        }
-
-        // Remove stale device tray icons
-        let stale: Vec<String> = st
-            .tray_ids
-            .iter()
-            .filter(|(_, id)| !active_ids.contains(id))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in stale {
-            if let Some(id) = st.tray_ids.remove(&k) {
-                remove_tray_icon(st.hwnd, id);
-                st.tray_icons.remove(&id);
-            }
-        }
-
-        if active_ids.is_empty() {
-            let hicon = load_app_icon(st.inst);
-            add_or_update_tray_icon(
-                st.hwnd,
-                1,
-                WM_TRAY_BASE,
-                hicon,
-                "Wireless Battery Monitor — No devices",
-                st.fallback_tray_active,
-            );
-            st.fallback_tray_active = true;
-        } else if st.fallback_tray_active {
-            remove_tray_icon(st.hwnd, 1);
-            st.fallback_tray_active = false;
-        }
+    // One notification-area icon avoids Windows hiding a row of per-device icons.
+    let active: Vec<_> = st
+        .devices
+        .iter()
+        .filter(|d| d.status.connected && !st.cfg.hidden_keys.contains(&d.status.key))
+        .collect();
+    let (hicon, icon) = if let Some(d) = active
+        .iter()
+        .filter(|d| d.status.percent >= 0)
+        .min_by_key(|d| d.status.percent)
+    {
+        let low = d.status.percent <= st.cfg.low_battery_pct && !d.status.charging;
+        let icon = make_percent_icon(d.status.percent, low, d.status.charging, st.light_theme);
+        let hicon = if icon.0.is_null() {
+            load_app_icon(st.inst)
+        } else {
+            icon.0
+        };
+        (hicon, Some(icon))
     } else {
-        // Widget mode: remove all tray icons
-        for (_, id) in st.tray_ids.drain() {
+        (load_app_icon(st.inst), None)
+    };
+    let tip = if active.is_empty() {
+        "Wireless Battery Monitor - No devices".to_string()
+    } else {
+        format!(
+            "Wireless Battery Monitor - {} device(s); click to view",
+            active.len()
+        )
+    };
+    add_or_update_tray_icon(
+        st.hwnd,
+        1,
+        WM_TRAY_BASE,
+        hicon,
+        &tip,
+        st.fallback_tray_active,
+    );
+    st.fallback_tray_active = true;
+    for (_, id) in st.tray_ids.drain() {
+        if id != 1 {
             remove_tray_icon(st.hwnd, id);
         }
-        st.tray_icons.clear();
-        let icon = load_app_icon(st.inst);
-        add_or_update_tray_icon(st.hwnd, 1, WM_TRAY_BASE, icon, "Wireless Battery Monitor notifications", st.fallback_tray_active);
-        st.fallback_tray_active = true;
+    }
+    st.tray_ids.clear();
+    for d in active {
+        st.tray_ids.insert(d.status.key.clone(), 1);
+    }
+    st.tray_icons.clear();
+    if let Some(icon) = icon {
+        st.tray_icons.insert(1, icon);
     }
 }
 
@@ -249,10 +226,19 @@ fn merge_poll_results(st: &mut AppState, polled: Vec<DeviceStatus>) {
                 merged.asleep = true;
             }
             history::record(&merged.key, merged.percent);
-            let (notified_stages, alert) = battery_alert(merged.percent, merged.charging, prev.notified_stages);
+            let (notified_stages, alert) =
+                battery_alert(merged.percent, merged.charging, prev.notified_stages);
             if let Some(threshold) = alert {
                 let id = st.tray_ids.get(&merged.key).copied().unwrap_or(1);
-                show_low_battery_balloon(st.hwnd, id, "Battery low", &format!("{} is at {}% ({}% alert)", merged.name, merged.percent, threshold));
+                show_low_battery_balloon(
+                    st.hwnd,
+                    id,
+                    "Battery low",
+                    &format!(
+                        "{} is at {}% ({}% alert)",
+                        merged.name, merged.percent, threshold
+                    ),
+                );
             }
             new_list.push(CachedDevice {
                 status: merged,
@@ -264,7 +250,15 @@ fn merge_poll_results(st: &mut AppState, polled: Vec<DeviceStatus>) {
             history::record(&fresh.key, fresh.percent);
             let (notified_stages, alert) = battery_alert(fresh.percent, fresh.charging, 0);
             if let Some(threshold) = alert {
-                show_low_battery_balloon(st.hwnd, 1, "Battery low", &format!("{} is at {}% ({}% alert)", fresh.name, fresh.percent, threshold));
+                show_low_battery_balloon(
+                    st.hwnd,
+                    1,
+                    "Battery low",
+                    &format!(
+                        "{} is at {}% ({}% alert)",
+                        fresh.name, fresh.percent, threshold
+                    ),
+                );
             }
             new_list.push(CachedDevice {
                 status: fresh,
@@ -300,16 +294,24 @@ fn merge_poll_results(st: &mut AppState, polled: Vec<DeviceStatus>) {
 }
 
 fn battery_alert(percent: i32, charging: bool, previous: u8) -> (u8, Option<i32>) {
-    if charging || percent > 25 { return (0, None); }
+    if charging || percent > 25 {
+        return (0, None);
+    }
     let mut stages = previous;
     let mut alert = None;
     for (bit, threshold) in [(1, 20), (2, 10), (4, 5)] {
         if percent >= 0 && percent <= threshold {
-            if stages & bit == 0 { alert = Some(threshold); }
+            if stages & bit == 0 {
+                alert = Some(threshold);
+            }
             stages |= bit;
         }
     }
     (stages, alert)
+}
+
+pub const fn panel_message() -> u32 {
+    WM_PANEL_ACTION
 }
 
 fn show_context_menu(hwnd: HWND) {
@@ -355,7 +357,14 @@ fn show_context_menu(hwnd: HWND) {
         if !history_menu.is_null() {
             for (idx, d) in st.devices.iter().enumerate() {
                 let label = to_wide(&d.status.name);
-                unsafe { AppendMenuW(history_menu, MF_STRING, (ID_HISTORY_BASE as usize) + idx, label.as_ptr()) };
+                unsafe {
+                    AppendMenuW(
+                        history_menu,
+                        MF_STRING,
+                        (ID_HISTORY_BASE as usize) + idx,
+                        label.as_ptr(),
+                    )
+                };
                 history_keys.push((d.status.key.clone(), d.status.name.clone()));
             }
             let label = to_wide("Battery History");
@@ -518,10 +527,9 @@ fn show_context_menu(hwnd: HWND) {
     } else if (ID_HISTORY_BASE..ID_DEV_BASE).contains(&cmd) {
         let idx = (cmd - ID_HISTORY_BASE) as usize;
         if let Some((key, name)) = st.history_keys.get(idx).cloned() {
+            let inst = st.inst;
             drop(st);
-            let text = to_wide(&history::report(&key, &name));
-            let title = to_wide("Wireless Battery Monitor — Battery History");
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), 0x40); }
+            history_view::show(hwnd, inst, &key, &name);
             return;
         }
     } else if cmd >= ID_DEV_BASE {
@@ -535,6 +543,95 @@ fn show_context_menu(hwnd: HWND) {
             save_config(&st.cfg);
             sync_ui(&mut st);
         }
+    }
+}
+
+fn show_mini_panel(hwnd: HWND) {
+    let Some(app) = APP.get() else {
+        return;
+    };
+    let (inst, startup, rows) = {
+        let mut st = app.lock().unwrap();
+        let devices: Vec<_> = st.devices.iter().filter(|d| d.status.connected).collect();
+        let rows: Vec<(String, String, bool)> = devices
+            .iter()
+            .map(|d| {
+                let level = if !d.status.level_text.is_empty() {
+                    d.status.level_text.clone()
+                } else if d.status.percent >= 0 {
+                    format!(
+                        "{}%{}",
+                        d.status.percent,
+                        if d.status.charging { " (charging)" } else { "" }
+                    )
+                } else {
+                    "Battery unknown".to_string()
+                };
+                (
+                    d.status.name.clone(),
+                    level,
+                    !st.cfg.hidden_keys.contains(&d.status.key),
+                )
+            })
+            .collect();
+        let keys: Vec<(String, String)> = devices
+            .iter()
+            .map(|d| (d.status.key.clone(), d.status.name.clone()))
+            .collect();
+        st.panel_keys = keys.clone();
+        (st.inst, is_startup_enabled(), rows)
+    };
+    panel::show(hwnd, inst, &rows, startup);
+}
+
+fn handle_panel_action(hwnd: HWND, action: u32) {
+    let Some(app) = APP.get() else {
+        return;
+    };
+    let mut st = app.lock().unwrap();
+    match action {
+        panel::ACTION_REFRESH => unsafe {
+            SetEvent(st.refresh_evt);
+        },
+        panel::ACTION_WIDGET => {
+            st.cfg.display_mode = DisplayMode::Widget;
+            save_config(&st.cfg);
+            sync_ui(&mut st);
+        }
+        panel::ACTION_TRAY => {
+            st.cfg.display_mode = DisplayMode::Tray;
+            save_config(&st.cfg);
+            sync_ui(&mut st);
+        }
+        panel::ACTION_STARTUP => {
+            let enabled = is_startup_enabled();
+            set_startup_enabled(!enabled);
+        }
+        panel::ACTION_EXIT => {
+            drop(st);
+            unsafe { DestroyWindow(hwnd) };
+        }
+        _ if (panel::ACTION_HISTORY_BASE..panel::ACTION_HIDE_BASE).contains(&action) => {
+            let idx = (action - panel::ACTION_HISTORY_BASE) as usize;
+            if let Some((key, name)) = st.panel_keys.get(idx).cloned() {
+                let inst = st.inst;
+                drop(st);
+                history_view::show(hwnd, inst, &key, &name);
+            }
+        }
+        _ if (panel::ACTION_HIDE_BASE..panel::ACTION_HIDE_BASE + 10).contains(&action) => {
+            let idx = (action - panel::ACTION_HIDE_BASE) as usize;
+            if let Some((key, _)) = st.panel_keys.get(idx).cloned() {
+                if st.cfg.hidden_keys.contains(&key) {
+                    st.cfg.hidden_keys.remove(&key);
+                } else {
+                    st.cfg.hidden_keys.insert(key);
+                }
+                save_config(&st.cfg);
+                sync_ui(&mut st);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -568,13 +665,27 @@ unsafe extern "system" fn host_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             0
         }
-        WM_WIDGET_CLICK | WM_SECOND_INSTANCE => {
-            show_context_menu(h);
+        WM_WIDGET_CLICK => {
+            if wp as u32 == WM_RBUTTONUP {
+                show_context_menu(h);
+            } else {
+                show_mini_panel(h);
+            }
+            0
+        }
+        WM_SECOND_INSTANCE => {
+            show_mini_panel(h);
+            0
+        }
+        WM_PANEL_ACTION => {
+            handle_panel_action(h, wp as u32);
             0
         }
         WM_TRAY_BASE => {
             let ev = (lp & 0xFFFF) as u32;
-            if ev == WM_LBUTTONUP || ev == WM_RBUTTONUP {
+            if ev == WM_LBUTTONUP {
+                show_mini_panel(h);
+            } else if ev == WM_RBUTTONUP {
                 show_context_menu(h);
             }
             0
@@ -798,7 +909,6 @@ fn main() {
         devices: Vec::new(),
         tray_ids: HashMap::new(),
         tray_icons: HashMap::new(),
-        next_tray_id: 100,
         fallback_tray_active: false,
         light_theme: is_light_theme(),
         taskbar_created_msg: tb_msg,
@@ -806,6 +916,7 @@ fn main() {
         latest_poll: latest_poll.clone(),
         menu_keys: Vec::new(),
         history_keys: Vec::new(),
+        panel_keys: Vec::new(),
     }));
 
     // Initial UI sync
