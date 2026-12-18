@@ -1,13 +1,14 @@
 use crate::win32_raii::to_wide;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_WINDOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, IsWindow,
-    PostMessageW, RegisterClassExW, SetForegroundWindow, ShowWindow, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_CLOSE, WM_COMMAND, WM_NCDESTROY, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetCursorPos, GetSystemMetrics,
+    GetWindowRect, IsWindow, IsWindowVisible, KillTimer, PostMessageW, RegisterClassExW,
+    SetForegroundWindow, SetTimer, ShowWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
+    WM_CLOSE, WM_COMMAND, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CHILD,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 pub const ACTION_REFRESH: u32 = 1;
@@ -20,6 +21,24 @@ pub const ACTION_HIDE_BASE: u32 = 2000;
 
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 static PANEL: AtomicIsize = AtomicIsize::new(0);
+static OVERFLOW: AtomicIsize = AtomicIsize::new(0);
+static TRACK_OVERFLOW: AtomicBool = AtomicBool::new(false);
+static OVERFLOW_MISSES: AtomicUsize = AtomicUsize::new(0);
+const TIMER_OVERFLOW: usize = 91;
+
+fn find_visible_overflow() -> HWND {
+    for name in [
+        "TopLevelWindowForOverflowXamlIsland",
+        "NotifyIconOverflowWindow",
+    ] {
+        let class = to_wide(name);
+        let window = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        if !window.is_null() && unsafe { IsWindowVisible(window) } != 0 {
+            return window;
+        }
+    }
+    std::ptr::null_mut()
+}
 
 unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -33,7 +52,24 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_ACTIVATE if (wp & 0xffff) as u32 == WA_INACTIVE => {
-            DestroyWindow(h);
+            if !TRACK_OVERFLOW.load(Ordering::Relaxed) {
+                DestroyWindow(h);
+            }
+            0
+        }
+        WM_TIMER if wp == TIMER_OVERFLOW => {
+            let mut overflow = OVERFLOW.load(Ordering::Relaxed) as HWND;
+            if overflow.is_null() {
+                overflow = find_visible_overflow();
+                if !overflow.is_null() {
+                    OVERFLOW.store(overflow as isize, Ordering::Relaxed);
+                    OVERFLOW_MISSES.store(0, Ordering::Relaxed);
+                } else if OVERFLOW_MISSES.fetch_add(1, Ordering::Relaxed) >= 10 {
+                    DestroyWindow(h);
+                }
+            } else if IsWindow(overflow) == 0 || IsWindowVisible(overflow) == 0 {
+                DestroyWindow(h);
+            }
             0
         }
         WM_CLOSE => {
@@ -41,7 +77,11 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_NCDESTROY => {
+            KillTimer(h, TIMER_OVERFLOW);
             PANEL.store(0, Ordering::Relaxed);
+            OVERFLOW.store(0, Ordering::Relaxed);
+            TRACK_OVERFLOW.store(false, Ordering::Relaxed);
+            OVERFLOW_MISSES.store(0, Ordering::Relaxed);
             DefWindowProcW(h, msg, wp, lp)
         }
         _ => DefWindowProcW(h, msg, wp, lp),
@@ -79,7 +119,13 @@ fn child(
     }
 }
 
-pub fn show(host: HWND, inst: HINSTANCE, rows: &[(String, String, bool)], startup: bool) {
+pub fn show(
+    host: HWND,
+    inst: HINSTANCE,
+    rows: &[(String, String, bool)],
+    startup: bool,
+    anchor_to_tray_overflow: bool,
+) {
     let old = PANEL.load(Ordering::Relaxed) as HWND;
     if !old.is_null() && unsafe { IsWindow(old) } != 0 {
         unsafe { DestroyWindow(old) };
@@ -115,18 +161,47 @@ pub fn show(host: HWND, inst: HINSTANCE, rows: &[(String, String, bool)], startu
     let screen_y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
     let screen_w = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
     let screen_h = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-    let x = (pt.x - width / 2).clamp(
+    let overflow = find_visible_overflow();
+    let mut overflow_rect: RECT = unsafe { std::mem::zeroed() };
+    let tracks_overflow =
+        !overflow.is_null() && unsafe { GetWindowRect(overflow, &mut overflow_rect) } != 0;
+    let desired_x = if tracks_overflow {
+        overflow_rect.right - width
+    } else if anchor_to_tray_overflow {
+        pt.x - width + 24
+    } else {
+        pt.x - width / 2
+    };
+    let desired_y = if tracks_overflow {
+        overflow_rect.top - height - 6
+    } else {
+        pt.y - height - 12
+    };
+    let x = desired_x.clamp(
         screen_x + 4,
         (screen_x + screen_w - width - 4).max(screen_x + 4),
     );
-    let y = (pt.y - height - 12).clamp(
+    let y = desired_y.clamp(
         screen_y + 4,
         (screen_y + screen_h - height - 4).max(screen_y + 4),
     );
     OWNER.store(host as isize, Ordering::Relaxed);
+    OVERFLOW.store(
+        if tracks_overflow {
+            overflow as isize
+        } else {
+            0
+        },
+        Ordering::Relaxed,
+    );
+    let follow_overflow = tracks_overflow;
+    TRACK_OVERFLOW.store(follow_overflow, Ordering::Relaxed);
+    OVERFLOW_MISSES.store(0, Ordering::Relaxed);
+    let ex_style =
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | if follow_overflow { WS_EX_NOACTIVATE } else { 0 };
     let panel = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            ex_style,
             class.as_ptr(),
             title.as_ptr(),
             WS_POPUP | WS_BORDER,
@@ -144,6 +219,11 @@ pub fn show(host: HWND, inst: HINSTANCE, rows: &[(String, String, bool)], startu
         return;
     }
     PANEL.store(panel as isize, Ordering::Relaxed);
+    if follow_overflow {
+        unsafe {
+            SetTimer(panel, TIMER_OVERFLOW, 100, None);
+        }
+    }
     child(
         panel,
         inst,
@@ -281,7 +361,11 @@ pub fn show(host: HWND, inst: HINSTANCE, rows: &[(String, String, bool)], startu
         26,
     );
     unsafe {
-        ShowWindow(panel, SW_SHOW);
-        SetForegroundWindow(panel);
+        if follow_overflow {
+            ShowWindow(panel, SW_SHOWNOACTIVATE);
+        } else {
+            ShowWindow(panel, SW_SHOW);
+            SetForegroundWindow(panel);
+        }
     }
 }

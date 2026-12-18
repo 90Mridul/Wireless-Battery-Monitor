@@ -1,6 +1,6 @@
 [package]
 name = "wireless-battery"
-version = "2.2.0"
+version = "2.2.1"
 edition = "2021"
 description = "Wireless Battery Monitor: battery history and staged alerts for wireless devices on Windows"
 license = "GPL-3.0-or-later"

@@ -546,7 +546,7 @@ fn show_context_menu(hwnd: HWND) {
     }
 }
 
-fn show_mini_panel(hwnd: HWND) {
+fn show_mini_panel(hwnd: HWND, from_tray_overflow: bool) {
     let Some(app) = APP.get() else {
         return;
     };
@@ -581,7 +581,7 @@ fn show_mini_panel(hwnd: HWND) {
         st.panel_keys = keys.clone();
         (st.inst, is_startup_enabled(), rows)
     };
-    panel::show(hwnd, inst, &rows, startup);
+    panel::show(hwnd, inst, &rows, startup, from_tray_overflow);
 }
 
 fn handle_panel_action(hwnd: HWND, action: u32) {
@@ -669,12 +669,12 @@ unsafe extern "system" fn host_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if wp as u32 == WM_RBUTTONUP {
                 show_context_menu(h);
             } else {
-                show_mini_panel(h);
+                show_mini_panel(h, false);
             }
             0
         }
         WM_SECOND_INSTANCE => {
-            show_mini_panel(h);
+            show_mini_panel(h, false);
             0
         }
         WM_PANEL_ACTION => {
@@ -684,7 +684,7 @@ unsafe extern "system" fn host_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_TRAY_BASE => {
             let ev = (lp & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP {
-                show_mini_panel(h);
+                show_mini_panel(h, true);
             } else if ev == WM_RBUTTONUP {
                 show_context_menu(h);
             }
