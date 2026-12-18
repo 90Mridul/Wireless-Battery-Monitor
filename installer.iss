@@ -1,4 +1,4 @@
-#define MyAppName "Wireless Battery Monitor"
+#define MyAppName "ChargeScope — Wireless Battery Monitor"
 #define MyAppVersion "2.0.0"
 #define MyAppPublisher "90Mridul"
 #define MyAppExeName "wireless-battery.exe"

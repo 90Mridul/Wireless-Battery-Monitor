@@ -2,6 +2,7 @@
 
 mod config;
 mod drivers;
+mod history;
 mod hid;
 mod tray;
 mod types;
@@ -67,13 +68,14 @@ const ID_MODE_TRAY: u32 = 1003;
 const ID_STARTUP: u32 = 1004;
 const ID_EXIT: u32 = 1005;
 const ID_POLL_BASE: u32 = 1100;
-const ID_DEV_BASE: u32 = 1200;
+const ID_HISTORY_BASE: u32 = 1200;
+const ID_DEV_BASE: u32 = 1300;
 
 struct CachedDevice {
     status: DeviceStatus,
     missed: u32,
     last_seen_ms: u64,
-    notified_low: bool,
+    notified_stages: u8,
 }
 
 struct AppState {
@@ -90,6 +92,7 @@ struct AppState {
     refresh_evt: windows_sys::Win32::Foundation::HANDLE,
     latest_poll: Arc<Mutex<Vec<DeviceStatus>>>,
     menu_keys: Vec<String>,
+    history_keys: Vec<(String, String)>,
 }
 unsafe impl Send for AppState {}
 
@@ -213,7 +216,7 @@ fn sync_ui(st: &mut AppState) {
                 1,
                 WM_TRAY_BASE,
                 hicon,
-                "Wireless Battery — No devices",
+                "ChargeScope — No devices",
                 st.fallback_tray_active,
             );
             st.fallback_tray_active = true;
@@ -227,10 +230,9 @@ fn sync_ui(st: &mut AppState) {
             remove_tray_icon(st.hwnd, id);
         }
         st.tray_icons.clear();
-        if st.fallback_tray_active {
-            remove_tray_icon(st.hwnd, 1);
-            st.fallback_tray_active = false;
-        }
+        let icon = load_app_icon(st.inst);
+        add_or_update_tray_icon(st.hwnd, 1, WM_TRAY_BASE, icon, "ChargeScope notifications", st.fallback_tray_active);
+        st.fallback_tray_active = true;
     }
 }
 
@@ -246,36 +248,29 @@ fn merge_poll_results(st: &mut AppState, polled: Vec<DeviceStatus>) {
                 merged.level_text = prev.status.level_text.clone();
                 merged.asleep = true;
             }
-            let mut notified_low = prev.notified_low;
-            if merged.percent > st.cfg.low_battery_pct + 5 || merged.charging {
-                notified_low = false;
-            } else if merged.percent >= 0
-                && merged.percent <= st.cfg.low_battery_pct
-                && !merged.charging
-                && !notified_low
-            {
-                notified_low = true;
-                if let Some(&id) = st.tray_ids.get(&merged.key) {
-                    show_low_battery_balloon(
-                        st.hwnd,
-                        id,
-                        "Low Battery",
-                        &format!("{} is at {}%", merged.name, merged.percent),
-                    );
-                }
+            history::record(&merged.key, merged.percent);
+            let (notified_stages, alert) = battery_alert(merged.percent, merged.charging, prev.notified_stages);
+            if let Some(threshold) = alert {
+                let id = st.tray_ids.get(&merged.key).copied().unwrap_or(1);
+                show_low_battery_balloon(st.hwnd, id, "Battery low", &format!("{} is at {}% ({}% alert)", merged.name, merged.percent, threshold));
             }
             new_list.push(CachedDevice {
                 status: merged,
                 missed: 0,
                 last_seen_ms: now,
-                notified_low,
+                notified_stages,
             });
         } else {
+            history::record(&fresh.key, fresh.percent);
+            let (notified_stages, alert) = battery_alert(fresh.percent, fresh.charging, 0);
+            if let Some(threshold) = alert {
+                show_low_battery_balloon(st.hwnd, 1, "Battery low", &format!("{} is at {}% ({}% alert)", fresh.name, fresh.percent, threshold));
+            }
             new_list.push(CachedDevice {
                 status: fresh,
                 missed: 0,
                 last_seen_ms: now,
-                notified_low: false,
+                notified_stages,
             });
         }
     }
@@ -295,13 +290,26 @@ fn merge_poll_results(st: &mut AppState, polled: Vec<DeviceStatus>) {
                 status: kept,
                 missed,
                 last_seen_ms: prev.last_seen_ms,
-                notified_low: prev.notified_low,
+                notified_stages: prev.notified_stages,
             });
         }
     }
 
     st.devices = new_list;
     sync_ui(st);
+}
+
+fn battery_alert(percent: i32, charging: bool, previous: u8) -> (u8, Option<i32>) {
+    if charging || percent > 25 { return (0, None); }
+    let mut stages = previous;
+    let mut alert = None;
+    for (bit, threshold) in [(1, 20), (2, 10), (4, 5)] {
+        if percent >= 0 && percent <= threshold {
+            if stages & bit == 0 { alert = Some(threshold); }
+            stages |= bit;
+        }
+    }
+    (stages, alert)
 }
 
 fn show_context_menu(hwnd: HWND) {
@@ -342,6 +350,18 @@ fn show_context_menu(hwnd: HWND) {
             }
         }
         st.menu_keys = keys;
+        let history_menu = unsafe { CreatePopupMenu() };
+        let mut history_keys = Vec::new();
+        if !history_menu.is_null() {
+            for (idx, d) in st.devices.iter().enumerate() {
+                let label = to_wide(&d.status.name);
+                unsafe { AppendMenuW(history_menu, MF_STRING, (ID_HISTORY_BASE as usize) + idx, label.as_ptr()) };
+                history_keys.push((d.status.key.clone(), d.status.name.clone()));
+            }
+            let label = to_wide("Battery History");
+            unsafe { AppendMenuW(m, MF_POPUP, history_menu as usize, label.as_ptr()) };
+        }
+        st.history_keys = history_keys;
 
         unsafe { AppendMenuW(m, MF_SEPARATOR, 0, null_mut()) };
 
@@ -495,6 +515,15 @@ fn show_context_menu(hwnd: HWND) {
         st.cfg.poll_interval_ms = ms;
         save_config(&st.cfg);
         unsafe { SetTimer(hwnd, TIMER_AUTOPOLL, ms, None) };
+    } else if (ID_HISTORY_BASE..ID_DEV_BASE).contains(&cmd) {
+        let idx = (cmd - ID_HISTORY_BASE) as usize;
+        if let Some((key, name)) = st.history_keys.get(idx).cloned() {
+            drop(st);
+            let text = to_wide(&history::report(&key, &name));
+            let title = to_wide("ChargeScope — Battery History");
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), 0x40); }
+            return;
+        }
     } else if cmd >= ID_DEV_BASE {
         let idx = (cmd - ID_DEV_BASE) as usize;
         if let Some(key) = st.menu_keys.get(idx).cloned() {
@@ -685,7 +714,7 @@ fn main() {
         return;
     }
 
-    log_line("Starting Wireless Battery host");
+    log_line("Starting ChargeScope host");
     let w_mutex = to_wide(MUTEX_NAME);
     unsafe { SetLastError(0) };
     let _mutex = OwnedHandle(unsafe { CreateMutexW(null_mut(), 1, w_mutex.as_ptr()) });
@@ -776,6 +805,7 @@ fn main() {
         refresh_evt: refresh_evt.0,
         latest_poll: latest_poll.clone(),
         menu_keys: Vec::new(),
+        history_keys: Vec::new(),
     }));
 
     // Initial UI sync
