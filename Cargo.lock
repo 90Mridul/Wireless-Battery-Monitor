@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "wireless-battery"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "embed-resource",
  "windows-sys 0.59.0",

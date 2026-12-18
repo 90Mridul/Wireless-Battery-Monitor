@@ -547,7 +547,7 @@ fn show_context_menu(hwnd: HWND) {
     }
 }
 
-fn panel_rows(st: &mut AppState) -> Vec<(String, String, bool)> {
+fn panel_rows(st: &mut AppState) -> Vec<panel::DeviceRow> {
     let devices: Vec<_> = st.devices.iter().filter(|d| d.status.connected).collect();
     let rows: Vec<_> = devices
         .iter()
@@ -563,11 +563,16 @@ fn panel_rows(st: &mut AppState) -> Vec<(String, String, bool)> {
             } else {
                 "Battery unknown".to_string()
             };
-            (
-                d.status.name.clone(),
+            panel::DeviceRow {
+                name: d.status.name.clone(),
                 level,
-                !st.cfg.hidden_keys.contains(&d.status.key),
-            )
+                percent: d.status.percent,
+                charging: d.status.charging,
+                low: d.status.percent >= 0
+                    && d.status.percent <= st.cfg.low_battery_pct
+                    && !d.status.charging,
+                visible: !st.cfg.hidden_keys.contains(&d.status.key),
+            }
         })
         .collect();
     st.panel_keys = devices
@@ -630,7 +635,7 @@ fn handle_panel_action(hwnd: HWND, action: u32) {
                 history_view::show(hwnd, inst, &key, &name);
             }
         }
-        _ if (panel::ACTION_HIDE_BASE..panel::ACTION_HIDE_BASE + 10).contains(&action) => {
+        _ if (panel::ACTION_HIDE_BASE..panel::ACTION_HIDE_BASE + 1000).contains(&action) => {
             let idx = (action - panel::ACTION_HIDE_BASE) as usize;
             if let Some((key, _)) = st.panel_keys.get(idx).cloned() {
                 if st.cfg.hidden_keys.contains(&key) {
