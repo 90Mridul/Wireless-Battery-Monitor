@@ -216,7 +216,7 @@ fn sync_ui(st: &mut AppState) {
                 1,
                 WM_TRAY_BASE,
                 hicon,
-                "ChargeScope — No devices",
+                "Wireless Battery Monitor — No devices",
                 st.fallback_tray_active,
             );
             st.fallback_tray_active = true;
@@ -231,7 +231,7 @@ fn sync_ui(st: &mut AppState) {
         }
         st.tray_icons.clear();
         let icon = load_app_icon(st.inst);
-        add_or_update_tray_icon(st.hwnd, 1, WM_TRAY_BASE, icon, "ChargeScope notifications", st.fallback_tray_active);
+        add_or_update_tray_icon(st.hwnd, 1, WM_TRAY_BASE, icon, "Wireless Battery Monitor notifications", st.fallback_tray_active);
         st.fallback_tray_active = true;
     }
 }
@@ -520,7 +520,7 @@ fn show_context_menu(hwnd: HWND) {
         if let Some((key, name)) = st.history_keys.get(idx).cloned() {
             drop(st);
             let text = to_wide(&history::report(&key, &name));
-            let title = to_wide("ChargeScope — Battery History");
+            let title = to_wide("Wireless Battery Monitor — Battery History");
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), 0x40); }
             return;
         }
@@ -714,7 +714,7 @@ fn main() {
         return;
     }
 
-    log_line("Starting ChargeScope host");
+    log_line("Starting Wireless Battery Monitor host");
     let w_mutex = to_wide(MUTEX_NAME);
     unsafe { SetLastError(0) };
     let _mutex = OwnedHandle(unsafe { CreateMutexW(null_mut(), 1, w_mutex.as_ptr()) });

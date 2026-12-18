@@ -1,8 +1,8 @@
-# ChargeScope — Wireless Battery Monitor for Windows
+# Wireless Battery Monitor for Windows
 
-**ChargeScope is a free, open-source Windows 10/11 battery monitor for wireless mice, headsets, keyboards, and controllers.** See reported battery levels in a native Rust taskbar widget or system tray, review 24-hour, 7-day, and 30-day history, and get staged low-battery warnings before your next game.
+**Wireless Battery Monitor is a free, open-source Windows 10/11 battery monitor for wireless mice, headsets, keyboards, and controllers.** See reported battery levels in a native Rust taskbar widget or system tray, review 24-hour, 7-day, and 30-day history, and get staged low-battery warnings before your next game.
 
-[Windows releases](https://github.com/90Mridul/wireless-device-battery-monitor/releases) · [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html) · Built with Rust and Win32
+[Windows releases](https://github.com/90Mridul/Wireless-Battery-Monitor/releases) · [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html) · Built with Rust and Win32
 
 ## Features
 
@@ -20,9 +20,9 @@ Device battery reporting varies by vendor. A device that does not expose battery
 
 ## Download and install
 
-Check [GitHub Releases](https://github.com/90Mridul/wireless-device-battery-monitor/releases) for a Windows installer. If no installer is published yet, build the app from source using the steps below.
+Download the Windows installer or portable ZIP from [GitHub Releases](https://github.com/90Mridul/Wireless-Battery-Monitor/releases).
 
-The installer is per-user and does not require administrator rights. After launch, Wireless Battery runs in the background and displays its widget or tray icon; it does not open a conventional main window.
+The installer is per-user and does not require administrator rights. After launch, Wireless Battery Monitor runs in the background and displays its widget or tray icon; it does not open a conventional main window.
 
 ## Use the app
 
@@ -33,19 +33,19 @@ The installer is per-user and does not require administrator rights. After launc
 
 ## Compatibility
 
-Wireless Battery is built for Windows 10 and Windows 11. Coverage includes vendor-specific HID readers, Bluetooth devices that report battery information to Windows, and supported XInput controllers. Brand names identify driver families; they do not guarantee support for every product from that brand.
+Wireless Battery Monitor is built for Windows 10 and Windows 11. Coverage includes vendor-specific HID readers, Bluetooth devices that report battery information to Windows, and supported XInput controllers. Brand names identify driver families; they do not guarantee support for every product from that brand.
 
 ## Frequently asked questions
 
 ### How do I check my wireless mouse battery on Windows?
 
-Install ChargeScope, then look for the taskbar widget or system tray icon. The app displays battery data that the mouse or its receiver reports to Windows.
+Install Wireless Battery Monitor, then look for the taskbar widget or system tray icon. The app displays battery data that the mouse or its receiver reports to Windows.
 
 ### Does it work with Logitech, Razer, Xbox, or PlayStation devices?
 
 Selected models have dedicated readers, and compatible Bluetooth HID and XInput devices can also be detected. Exact model and connection support varies; see the device driver modules in `src/drivers/`.
 
-### Does ChargeScope include battery history?
+### Does Wireless Battery Monitor include battery history?
 
 Yes. It stores readings locally and summarizes 24-hour, 7-day, and 30-day ranges with compact sparklines.
 

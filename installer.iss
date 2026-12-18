@@ -1,5 +1,5 @@
-#define MyAppName "ChargeScope — Wireless Battery Monitor"
-#define MyAppVersion "2.0.0"
+#define MyAppName "Wireless Battery Monitor"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "90Mridul"
 #define MyAppExeName "wireless-battery.exe"
 
@@ -8,7 +8,7 @@ AppId={{9A52A90A-5E5D-4B6C-86CE-8BEE4F64E5A4}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-AppPublisherURL=https://github.com/90Mridul/wireless-device-battery-monitor
+AppPublisherURL=https://github.com/90Mridul/Wireless-Battery-Monitor
 DefaultDirName={localappdata}\Programs\WirelessBattery
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes

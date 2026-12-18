@@ -1,10 +1,10 @@
-# ChargeScope: GitHub discovery and Reels kit
+# Wireless Battery Monitor: GitHub discovery and Reels kit
 
 ## GitHub repository description
 
 Suggested About description:
 
-> ChargeScope is a free, open-source Rust battery monitor for Windows 10/11. See wireless mouse, headset, keyboard, and controller battery levels in the taskbar or system tray, with battery history and staged low-battery alerts.
+> Wireless Battery Monitor is a free, open-source Rust battery monitor for Windows 10/11. See wireless mouse, headset, keyboard, and controller battery levels in the taskbar or system tray, with battery history and staged low-battery alerts.
 
 Suggested GitHub topics:
 
@@ -21,11 +21,11 @@ Keep the real app visible in every clip. Capture vertical 9:16 video, keep text 
 | Time | Visual | On-screen text / voiceover |
 |---|---|---|
 | 0–3s | Show a mouse during a game, then cut to the taskbar | “Mouse died mid-game?” |
-| 3–8s | Show Wireless Battery’s taskbar widget with a connected device | “Check your wireless device battery from the Windows taskbar.” |
+| 3–8s | Show Wireless Battery Monitor’s taskbar widget with a connected device | “Check your wireless device battery from the Windows taskbar.” |
 | 8–12s | Open the app menu and show the low-battery warning setting/behavior | “Get a warning before the battery is empty.” |
 | 12–15s | Show the app name and GitHub page | “Free, open-source, built with Rust.” |
 
-**Caption:** Stop guessing when your wireless mouse needs charging. Wireless Battery shows reported device levels on Windows 10/11 and warns when a device gets low. Free and open source.
+**Caption:** Stop guessing when your wireless mouse needs charging. Wireless Battery Monitor shows reported device levels on Windows 10/11, tracks local history, and warns at 20%, 10%, and 5%. Free and open source.
 
 ### Reel 2: One glance for your desk setup
 
@@ -36,7 +36,7 @@ Keep the real app visible in every clip. Capture vertical 9:16 video, keep text 
 | 0–4s | Show mouse, headset, keyboard, and controller | “How many wireless devices do you charge?” |
 | 4–11s | Show the app’s actual widget/tray display | “See supported mouse, headset, keyboard, and controller battery levels together.” |
 | 11–16s | Show hide-device and refresh menu items | “Hide devices. Refresh now. Pick your polling interval.” |
-| 16–20s | Show GitHub repo and CTA | “Try Wireless Battery for Windows.” |
+| 16–20s | Show GitHub repo and CTA | “Try Wireless Battery Monitor for Windows.” |
 
 **Caption:** A tiny native Windows battery monitor for your wireless desk setup. Device compatibility depends on model and connection. Source and build instructions are on GitHub.
 
@@ -51,7 +51,7 @@ Keep the real app visible in every clip. Capture vertical 9:16 video, keep text 
 | 9–12s | Show settings/log path in Explorer, without personal files | “Settings stay on your PC.” |
 | 12–15s | Show repo and license | “Free and open source. Explore the code.” |
 
-**Caption:** Wireless Battery is a small, native Rust app for Windows 10/11. No account or telemetry; readings and settings stay local.
+**Caption:** Wireless Battery Monitor is a small, native Rust app for Windows 10/11. No account or telemetry; readings and settings stay local.
 
 ## Search phrases to use naturally
 
