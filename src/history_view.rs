@@ -10,11 +10,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics,
-    RegisterClassExW, SetForegroundWindow, ShowWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
+    RegisterClassExW, SetForegroundWindow, ShowWindow, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CLOSE,
+    WM_COMMAND, WM_NCDESTROY, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_EX_APPWINDOW,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 const CLASS: &str = "WirelessBatteryHistoryGraph";
@@ -85,7 +84,7 @@ unsafe extern "system" fn graph_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
                 let left = 62;
                 let right = (client.right - 24).max(left + 40);
-                let top = 88;
+                let top = 128;
                 let bottom = (client.bottom - 62).max(top + 40);
                 let grid = CreatePen(PS_SOLID, 1, 0x00E8E2DC);
                 let old = SelectObject(dc, grid);
@@ -134,7 +133,7 @@ unsafe extern "system" fn graph_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         label(
                             dc,
                             left,
-                            62,
+                            102,
                             &format!("Latest: {percent}% | {} readings", points.len()),
                             0x004D4038,
                         );
@@ -142,10 +141,6 @@ unsafe extern "system" fn graph_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             EndPaint(h, &ps);
-            0
-        }
-        WM_ACTIVATE if (wp & 0xffff) as u32 == WA_INACTIVE => {
-            DestroyWindow(h);
             0
         }
         WM_CLOSE => {
@@ -162,7 +157,7 @@ unsafe extern "system" fn graph_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-fn button(parent: HWND, inst: HINSTANCE, text: &str, id: usize, x: i32) {
+fn button(parent: HWND, inst: HINSTANCE, text: &str, id: usize, x: i32, y: i32) {
     let class = to_wide("BUTTON");
     let text = to_wide(text);
     unsafe {
@@ -172,7 +167,7 @@ fn button(parent: HWND, inst: HINSTANCE, text: &str, id: usize, x: i32) {
             text.as_ptr(),
             WS_CHILD | WS_VISIBLE,
             x,
-            10,
+            y,
             82,
             28,
             parent,
@@ -209,24 +204,19 @@ pub fn show(owner: HWND, inst: HINSTANCE, key: &str, name: &str) {
     unsafe {
         RegisterClassExW(&wc);
     }
-    let (width, height) = (480, 330);
-    let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    unsafe {
-        GetCursorPos(&mut point);
-    }
-    let sx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-    let sy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
-    let sw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
-    let sh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-    let x = (point.x - width / 2).clamp(sx + 4, (sx + sw - width - 4).max(sx + 4));
-    let y = (point.y - height - 12).clamp(sy + 4, (sy + sh - height - 4).max(sy + 4));
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    let width = screen_w.saturating_sub(32).clamp(420, 640);
+    let height = (screen_h - 32).clamp(260, 430);
+    let x = ((screen_w - width) / 2).max(0);
+    let y = ((screen_h - height) / 2).max(0);
     let title = to_wide("Battery History");
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_APPWINDOW,
             class.as_ptr(),
             title.as_ptr(),
-            WS_POPUP | WS_BORDER,
+            WS_OVERLAPPEDWINDOW,
             x,
             y,
             width,
@@ -240,9 +230,9 @@ pub fn show(owner: HWND, inst: HINSTANCE, key: &str, name: &str) {
     if hwnd.is_null() {
         return;
     }
-    button(hwnd, inst, "24 hours", RANGE_24H, 204);
-    button(hwnd, inst, "7 days", RANGE_7D, 292);
-    button(hwnd, inst, "30 days", RANGE_30D, 380);
+    button(hwnd, inst, "24 hours", RANGE_24H, 24, 68);
+    button(hwnd, inst, "7 days", RANGE_7D, 112, 68);
+    button(hwnd, inst, "30 days", RANGE_30D, 200, 68);
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);

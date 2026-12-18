@@ -211,6 +211,7 @@ fn sync_ui(st: &mut AppState) {
     if let Some(icon) = icon {
         st.tray_icons.insert(1, icon);
     }
+    update_main_window(st);
 }
 
 fn merge_poll_results(st: &mut AppState, polled: Vec<DeviceStatus>) {
@@ -546,42 +547,51 @@ fn show_context_menu(hwnd: HWND) {
     }
 }
 
-fn show_mini_panel(hwnd: HWND, from_tray_overflow: bool) {
+fn panel_rows(st: &mut AppState) -> Vec<(String, String, bool)> {
+    let devices: Vec<_> = st.devices.iter().filter(|d| d.status.connected).collect();
+    let rows: Vec<_> = devices
+        .iter()
+        .map(|d| {
+            let level = if !d.status.level_text.is_empty() {
+                d.status.level_text.clone()
+            } else if d.status.percent >= 0 {
+                format!(
+                    "{}%{}",
+                    d.status.percent,
+                    if d.status.charging { " (charging)" } else { "" }
+                )
+            } else {
+                "Battery unknown".to_string()
+            };
+            (
+                d.status.name.clone(),
+                level,
+                !st.cfg.hidden_keys.contains(&d.status.key),
+            )
+        })
+        .collect();
+    st.panel_keys = devices
+        .iter()
+        .map(|d| (d.status.key.clone(), d.status.name.clone()))
+        .collect();
+    rows
+}
+
+fn update_main_window(st: &mut AppState) {
+    let rows = panel_rows(st);
+    panel::update(&rows, is_startup_enabled());
+}
+
+fn show_mini_panel(hwnd: HWND) {
     let Some(app) = APP.get() else {
         return;
     };
     let (inst, startup, rows) = {
         let mut st = app.lock().unwrap();
-        let devices: Vec<_> = st.devices.iter().filter(|d| d.status.connected).collect();
-        let rows: Vec<(String, String, bool)> = devices
-            .iter()
-            .map(|d| {
-                let level = if !d.status.level_text.is_empty() {
-                    d.status.level_text.clone()
-                } else if d.status.percent >= 0 {
-                    format!(
-                        "{}%{}",
-                        d.status.percent,
-                        if d.status.charging { " (charging)" } else { "" }
-                    )
-                } else {
-                    "Battery unknown".to_string()
-                };
-                (
-                    d.status.name.clone(),
-                    level,
-                    !st.cfg.hidden_keys.contains(&d.status.key),
-                )
-            })
-            .collect();
-        let keys: Vec<(String, String)> = devices
-            .iter()
-            .map(|d| (d.status.key.clone(), d.status.name.clone()))
-            .collect();
-        st.panel_keys = keys.clone();
+        let rows = panel_rows(&mut st);
         (st.inst, is_startup_enabled(), rows)
     };
-    panel::show(hwnd, inst, &rows, startup, from_tray_overflow);
+    panel::show(hwnd, inst, &rows, startup);
 }
 
 fn handle_panel_action(hwnd: HWND, action: u32) {
@@ -606,6 +616,7 @@ fn handle_panel_action(hwnd: HWND, action: u32) {
         panel::ACTION_STARTUP => {
             let enabled = is_startup_enabled();
             set_startup_enabled(!enabled);
+            update_main_window(&mut st);
         }
         panel::ACTION_EXIT => {
             drop(st);
@@ -669,12 +680,12 @@ unsafe extern "system" fn host_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if wp as u32 == WM_RBUTTONUP {
                 show_context_menu(h);
             } else {
-                show_mini_panel(h, false);
+                show_mini_panel(h);
             }
             0
         }
         WM_SECOND_INSTANCE => {
-            show_mini_panel(h, false);
+            show_mini_panel(h);
             0
         }
         WM_PANEL_ACTION => {
@@ -684,7 +695,7 @@ unsafe extern "system" fn host_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_TRAY_BASE => {
             let ev = (lp & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP {
-                show_mini_panel(h, true);
+                show_mini_panel(h);
             } else if ev == WM_RBUTTONUP {
                 show_context_menu(h);
             }

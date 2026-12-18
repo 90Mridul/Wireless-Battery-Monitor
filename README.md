@@ -22,11 +22,12 @@ Device battery reporting varies by vendor. A device that does not expose battery
 
 Download the Windows installer or portable ZIP from [GitHub Releases](https://github.com/90Mridul/Wireless-Battery-Monitor/releases).
 
-The installer is per-user and does not require administrator rights. After launch, Wireless Battery Monitor runs in the background and displays its widget or tray icon; it does not open a conventional main window.
+The installer is per-user and does not require administrator rights. After launch, Wireless Battery Monitor runs in the background. Click the taskbar widget or notification-area icon to open its device window; close it with the window's **X** when you are done.
 
 ## Use the app
 
-- Right-click the taskbar widget or tray icon to open the menu.
+- Click the taskbar widget or tray icon to open the device window. Use **History** beside a device to open its battery line graph, with 24-hour, 7-day, and 30-day ranges.
+- Right-click the taskbar widget or tray icon to open the quick menu.
 - Switch between **Widget** and **Tray** display modes.
 - Choose **Refresh Now**, set the polling interval, hide individual devices, or toggle **Start with Windows**.
 - The low-battery warning defaults to 15%. The threshold is stored in `%APPDATA%\WirelessBattery\config.ini`.
